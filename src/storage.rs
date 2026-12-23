@@ -44,6 +44,7 @@ struct Backend {
 struct Features {
     r#move: bool,
     copy: bool,
+    can_have_empty_directories: bool,
 }
 
 /// One storage command, answered with what the cloud holds after it.
@@ -126,7 +127,7 @@ impl Doing<'_> {
             "put" => self.put(Path::new(&text("local")?), &named("remote")?),
             "get" => self.get(&named("remote")?, Path::new(&text("local")?)),
             "list" => self.list(&trimmed(&text("remote")?)),
-            "stat" => Ok(self.at(&trimmed(&text("remote")?))?.into_iter().collect()),
+            "stat" => self.stat(&trimmed(&text("remote")?)),
             "remove" => self.remove(&named("remote")?),
             "move" => self.move_file(&named("from")?, &named("to")?),
             "prune" => self.prune(&named("remote")?, &trimmed(&text("above")?)),
@@ -182,12 +183,36 @@ impl Doing<'_> {
     }
 
     /// The size of the file at `path`; none when nothing is there. A folder
-    /// there is a refusal: no file can take its place.
+    /// there is a refusal: no file can take its place. One that holds
+    /// nothing may be none at all: see [`Self::stat`].
     fn size_at(&self, path: &str) -> Result<Option<u64>, Fault> {
         match self.at(path)? {
-            Some(there) if there.folder => Err(self.words.other_there(path).into()),
+            Some(there) if there.folder => match self.within(path)? {
+                Some(held) if !held.is_empty() => Err(self.words.other_there(path).into()),
+                _ => Ok(None),
+            },
             there => Ok(there.and_then(|there| there.size)),
         }
+    }
+
+    /// What is at `remote`: a file, a folder, or nothing. A service that
+    /// keeps buckets has no empty folders, though rclone finds one at any
+    /// name asked about.
+    fn stat(&self, remote: &str) -> Result<Vec<Entry>, Fault> {
+        let there = self.at(remote)?;
+        if there.as_ref().is_some_and(|there| there.folder) {
+            let held = self.within(remote)?.unwrap_or_default();
+            if held.is_empty() && !self.features()?.can_have_empty_directories {
+                return Ok(Vec::new());
+            }
+        }
+        Ok(there.into_iter().collect())
+    }
+
+    /// What the service can do by itself.
+    fn features(&self) -> Result<Features, Fault> {
+        let said = self.done(&["backend", "features", &self.rclone.remote.at("/")])?;
+        Ok(self.read::<Backend>(&said.out)?.features)
     }
 
     /// The things right in the folder `path`; none when it is not there.
@@ -331,9 +356,8 @@ impl Doing<'_> {
         }
         let size = self.size_at(from)?.ok_or_else(|| self.words.gone(from))?;
         let remote = &self.rclone.remote;
-        let said = self.done(&["backend", "features", &remote.at("/")])?;
-        let backend: Backend = self.read(&said.out)?;
-        if !backend.features.r#move && !backend.features.copy {
+        let can = self.features()?;
+        if !can.r#move && !can.copy {
             return Err(self.words.cannot_move(remote.name()).into());
         }
         self.done(&["moveto", &remote.at(from), &remote.at(to)])?;
@@ -349,10 +373,14 @@ impl Doing<'_> {
         if !remote.starts_with(&top) {
             return Err(self.words.bad_subject("above").into());
         }
+        let real = self.features()?.can_have_empty_directories;
         let mut taken = Vec::new();
         let mut folder = remote;
         while folder.len() > top.len() {
             match self.within(folder)? {
+                // Of a service without empty folders there is none to take:
+                // it left with the last file in it.
+                Some(held) if held.is_empty() && !real => {}
                 Some(held) if held.is_empty() => {
                     self.done(&["rmdir", &self.rclone.remote.at(folder)])?;
                     taken.push(Entry::folder(folder));

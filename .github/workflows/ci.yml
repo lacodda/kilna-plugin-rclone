@@ -54,7 +54,7 @@ jobs:
       - name: Install rclone
         run: |
           curl -sSfo rclone.zip https://downloads.rclone.org/rclone-current-${{ matrix.package }}.zip
-          unzip -q rclone.zip && echo "$PWD/$(ls -d rclone-v*)" | { read -r at; [ "$RUNNER_OS" = Windows ] && at=$(cygpath -w "$at"); echo "$at" >> "$GITHUB_PATH"; }
+          { [ "$RUNNER_OS" = Windows ] && 7z x -y rclone.zip > /dev/null || unzip -q rclone.zip; } && echo "$PWD/$(ls -d rclone-v*)" | { read -r at; [ "$RUNNER_OS" = Windows ] && at=$(cygpath -w "$at"); echo "$at" >> "$GITHUB_PATH"; }
       - name: Name the remotes
         run: |
           mkdir -p there
