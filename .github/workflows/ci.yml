@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+      - name: Build
+        run: cargo build --release
+
+  # The plugin as kilna runs it, with a real rclone: what it says and exits
+  # with is what the plugin goes by.
+  live:
+    name: live ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, package: linux-amd64, remotes: "disk locked:deep bucket:kilna" }
+          - { os: windows-latest, package: windows-amd64, remotes: "disk locked:deep" }
+    env:
+      RCLONE_CONFIG: ${{ github.workspace }}/rclone.conf
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install rclone
+        run: |
+          curl -sSfo rclone.zip https://downloads.rclone.org/rclone-current-${{ matrix.package }}.zip
+          unzip -q rclone.zip && echo "$PWD/$(ls -d rclone-v*)" | { read -r at; [ "$RUNNER_OS" = Windows ] && at=$(cygpath -w "$at"); echo "$at" >> "$GITHUB_PATH"; }
+      - name: Name the remotes
+        run: |
+          mkdir -p there
+          rclone config create disk alias remote="$PWD/there"
+          rclone config create locked crypt remote="disk:crypted" password="$(rclone obscure made-up)" > /dev/null
+      - name: Start a bucket
+        if: runner.os == 'Linux'
+        run: |
+          docker run -d -u 0 -p 127.0.0.1:9000:9000 -e MINIO_ROOT_USER=made-up -e MINIO_ROOT_PASSWORD=made-up-too cgr.dev/chainguard/minio server /data
+          curl --retry 30 --retry-delay 1 --retry-all-errors -sSf http://127.0.0.1:9000/minio/health/live
+          rclone config create bucket s3 provider=Minio endpoint=http://127.0.0.1:9000 access_key_id=made-up secret_access_key=made-up-too > /dev/null
+          rclone mkdir bucket:kilna
+      - name: Run the plugin
+        run: cargo test --test live -- --ignored
+        env:
+          KILNA_RCLONE_REMOTES: ${{ matrix.remotes }}
+
+  # rust-version is a promise to anyone building it. Read it from the
+  # manifest and hold it to it.
+  msrv:
+    name: msrv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read rust-version from the manifest
+        id: msrv
+        run: echo "version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.msrv.outputs.version }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build on the declared MSRV
+        run: cargo check --all-targets

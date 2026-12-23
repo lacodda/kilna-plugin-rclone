@@ -1,0 +1,25 @@
+[package]
+name = "kilna-plugin-rclone"
+version = "0.1.0"
+description = "Keeps a kilna space's files in anything rclone reaches: Google Drive, Dropbox, OneDrive and many more."
+license = "MIT"
+repository = "https://github.com/lacodda/kilna-plugin-rclone"
+edition = "2024"
+rust-version = "1.89"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[profile.release]
+strip = true
+lto = "thin"
